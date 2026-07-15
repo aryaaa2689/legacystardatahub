@@ -12,20 +12,27 @@ class BuyDataController extends Controller
 {
     private function getUserPrice($user, $plan)
     {
-        if ($user->role === 'agent' && $plan->agent_price) {
+        // 1. Explicit Agent Check: Look strictly at the agent_price column
+        if ($user->role === 'agent' && $plan->agent_price > 0) {
             return $plan->agent_price;
         }
-        if ($user->role === 'reseller' && $plan->reseller_price) {
+
+        // 2. Reseller Check: Look at the reseller_price column (for the role OR active storefront)
+        $hasStorefront = $user->storefront && in_array($user->storefront->status, ['active', 'approved']);
+        if (($user->role === 'reseller' || $hasStorefront) && $plan->reseller_price > 0) {
             return $plan->reseller_price;
         }
-        return $plan->sell_price; 
+
+        // 3. Default: Standard users get the retail sell price
+        return $plan->sell_price > 0 ? $plan->sell_price : $plan->base_price; 
     }
 
     public function index()
     {
         $user = auth()->user();
         
-        $plans = DataPlan::where('is_active', true)->get()->map(function($plan) use ($user) {
+        // Map the plans and dynamically assign the correct display price
+        $plans = DataPlan::with('network')->where('is_active', true)->get()->map(function($plan) use ($user) {
             $plan->display_price = $this->getUserPrice($user, $plan);
             return $plan;
         });
@@ -54,7 +61,7 @@ class BuyDataController extends Controller
         DB::beginTransaction();
 
         try {
-            // 1. Deduct the money from the buyer's wallet
+            // 1. Deduct the exact role-based money from the buyer's wallet
             $user->wallet->balance -= $amountToCharge;
             $user->wallet->save();
 
@@ -70,17 +77,14 @@ class BuyDataController extends Controller
 
             // 3. REFERRAL PAYOUT ENGINE (3% Commission)
             if ($user->referrer) {
-                // Calculate 3% of the total order value
                 $commission = $amountToCharge * 0.03;
                 
                 $referrerWallet = $user->referrer->wallet;
                 
-                // Create a wallet for the referrer if they don't have one yet
                 if (!$referrerWallet) {
                     $referrerWallet = new \App\Models\Wallet(['user_id' => $user->referrer->id, 'balance' => 0.00]);
                 }
                 
-                // Deposit the commission
                 $referrerWallet->balance += $commission;
                 $referrerWallet->save();
             }
@@ -90,7 +94,6 @@ class BuyDataController extends Controller
             return redirect()->route('dashboard')->with('success', "Successfully sent {$plan->name} to {$request->phone}!");
 
         } catch (\Exception $e) {
-            // Cancel everything (including the referral payout) if the network fails
             DB::rollBack();
             return back()->with('error', 'Purchase failed: ' . $e->getMessage());
         }

@@ -13,4 +13,6 @@ interface VtuProviderInterface
      * Fetch available packages from the provider.
      */
     public function getPackages($network);
+
+    public function checkOrderStatus($reference);
 }

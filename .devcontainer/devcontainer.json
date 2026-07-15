@@ -1,0 +1,8 @@
+{
+  "name": "Laravel PHP 8.4 Setup",
+  "image": "mcr.microsoft.com/devcontainers/php:8.4",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": {}
+  },
+  "forwardPorts": [8000]
+}

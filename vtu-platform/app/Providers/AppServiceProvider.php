@@ -6,7 +6,8 @@ use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Facades\URL;
 use App\Services\VTU\VtuProviderInterface;
 use App\Services\VTU\Providers\BossuDataHubProvider; 
-use App\Services\VTU\Providers\MasterNetProvider; // <-- Added your new MasterNet engine
+use App\Services\VTU\Providers\MasterNetProvider;
+use App\Services\VTU\Providers\Refer2BundleService; // <-- ADDED: Reference to Refer2Bundle Engine
 
 class AppServiceProvider extends ServiceProvider
 {
@@ -32,10 +33,13 @@ class AppServiceProvider extends ServiceProvider
                 // If the database isn't set up yet, ignore and use default
             }
 
-            // 3. Return the correct engine!
+            // 3. Return the correct engine instance!
             if ($activeProvider === 'masternet') {
-                // If admin chooses MasterNet, use the new file we just built!
                 return new \App\Services\VTU\Providers\MasterNetProvider(); 
+            }
+
+            if ($activeProvider === 'refer2bundle') {
+                return new \App\Services\VTU\Providers\Refer2BundleService(); // <-- ADDED: Resolve Engine mapping
             }
             
             // Fallback & Default

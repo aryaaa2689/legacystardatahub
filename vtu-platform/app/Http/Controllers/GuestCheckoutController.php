@@ -23,18 +23,21 @@ class GuestCheckoutController extends Controller
         $plan = DataPlan::with('network')->where('api_plan_id', $request->plan_id)->firstOrFail();
         $reference = 'GST-' . strtoupper(uniqid());
 
+        // Safety fallback: Ensure we always have a valid price to charge
+        $priceToCharge = $plan->sell_price > 0 ? $plan->sell_price : $plan->base_price;
+
         // Temporarily save the order details in the session so we remember them after Paystack
         session(['guest_order' => [
             'phone' => $request->phone,
             'network' => $plan->network->name,
             'plan_id' => $plan->api_plan_id,
-            'amount' => $plan->sell_price,
+            'amount' => $priceToCharge,
             'reference' => $reference
         ]]);
 
         // Initialize Paystack Checkout
         $response = Http::withToken(env('PAYSTACK_SECRET_KEY'))->post('https://api.paystack.co/transaction/initialize', [
-            'amount' => $plan->sell_price * 100, // Paystack uses pesewas
+            'amount' => (int) round($priceToCharge * 100), // Enforced absolute integer (The Fix!)
             'email' => $request->email,
             'reference' => $reference,
             'callback_url' => route('guest.callback')
@@ -43,6 +46,9 @@ class GuestCheckoutController extends Controller
         if ($response->successful()) {
             return redirect($response->json('data.authorization_url'));
         }
+
+        // Log the actual error from Paystack so you can see exactly why it failed in storage/logs/laravel.log
+        Log::error('Paystack Init Failed (Guest): ' . $response->body());
 
         return back()->with('error', 'Payment gateway unavailable. Try again later.');
     }
@@ -63,7 +69,7 @@ class GuestCheckoutController extends Controller
 
         if ($verify->successful() && $verify->json('data.status') === 'success') {
             
-            // PAYMENT SUCCESSFUL! Hit Bossu API to deliver the data.
+            // PAYMENT SUCCESSFUL! Hit VTU API to deliver the data.
             try {
                 $vtuEngine->buyData($order['phone'], $order['network'], $order['plan_id'], $reference);
                 

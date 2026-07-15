@@ -81,7 +81,16 @@ class AdminController extends Controller
             }
         }
 
-        return redirect()->route('admin.dashboard')->with('success', "Success! Imported {$importedCount} live packages from Bossu Data Hub.");
+        $providerNames = [
+            'bossu' => 'Bossu Data Hub',
+            'masta' => 'Masta Hub',
+            'masternet' => 'MasterNet Data Hub',
+            'refer2bundle' => 'Refer2Bundle API'
+        ];
+        $activeKey = Setting::where('key', 'active_vtu_provider')->value('value') ?? 'bossu';
+        $providerLabel = $providerNames[$activeKey] ?? 'Active Provider';
+
+        return redirect()->route('admin.dashboard')->with('success', "Success! Imported {$importedCount} live packages from {$providerLabel}.");
     }
 
     // 3. User Management Page
@@ -129,9 +138,8 @@ class AdminController extends Controller
     // 5. The Provider Switcher
     public function switchProvider(Request $request)
     {
-        // Add MasterNet to the allowed validation list!
         $request->validate([
-            'provider' => 'required|in:bossu,masta,masternet'
+            'provider' => 'required|in:bossu,masta,masternet,refer2bundle'
         ]);
 
         Setting::updateOrCreate(
@@ -139,11 +147,11 @@ class AdminController extends Controller
             ['value' => $request->provider]
         );
 
-        // Map the provider keys to display names
         $providerNames = [
             'bossu' => 'Bossu Data Hub',
             'masta' => 'Masta Hub',
-            'masternet' => 'MasterNet Data Hub'
+            'masternet' => 'MasterNet Data Hub',
+            'refer2bundle' => 'Refer2Bundle API'
         ];
 
         $providerName = $providerNames[$request->provider] ?? ucfirst($request->provider);
@@ -172,7 +180,6 @@ class AdminController extends Controller
     {
         $storefront = Storefront::findOrFail($id);
         
-        // Approve the storefront and upgrade the user to a reseller simultaneously
         $storefront->update(['status' => 'approved']);
         $storefront->user->update(['role' => 'reseller']);
 
@@ -225,6 +232,7 @@ class AdminController extends Controller
             'base_price' => 'required|numeric|min:0',
             'sell_price' => 'required|numeric|min:0',
             'agent_price' => 'required|numeric|min:0',
+            'reseller_price' => 'required|numeric|min:0', 
         ]);
 
         DataPlan::create([
@@ -234,7 +242,7 @@ class AdminController extends Controller
             'base_price' => $request->base_price,
             'sell_price' => $request->sell_price,
             'agent_price' => $request->agent_price,
-            'reseller_price' => $request->agent_price, // Defaulting reseller to agent price for manual setups
+            'reseller_price' => $request->reseller_price,
             'is_active' => true,
         ]);
 
@@ -246,9 +254,7 @@ class AdminController extends Controller
     {
         $txn = Transaction::findOrFail($id);
 
-        // Extract the Plan Name and Phone from our standardized description
-        // Expected format: "Processing: MTN 1GB to 0541234567"
-        if (preg_match('/Processing: (.*) to (\d+)/', $txn->description, $matches)) {
+        if (preg_match('/Processing: (.*) to (\d+)/i', $txn->description, $matches)) {
             $planName = trim($matches[1]);
             $phone = $matches[2];
 
@@ -259,10 +265,8 @@ class AdminController extends Controller
             }
 
             try {
-                // Fire the API again!
                 $vtuEngine->buyData($phone, $plan->network->name, $plan->api_plan_id, $txn->reference);
 
-                // If successful, mark as complete and update description
                 $txn->update([
                     'status' => 'successful',
                     'description' => str_replace('Processing:', 'Purchased:', $txn->description)
@@ -271,19 +275,174 @@ class AdminController extends Controller
                 return back()->with('success', "Order successfully pushed to {$phone}!");
 
             } catch (\Exception $e) {
+                // Log the error for the developer
                 \Illuminate\Support\Facades\Log::error('Manual VTU Retry Failed: ' . $e->getMessage());
-                return back()->with('error', 'API rejected the request again. Ensure your provider wallet is funded.');
+                
+                // Show the ACTUAL error message to the admin on the dashboard
+                return back()->with('error', 'API Error: ' . $e->getMessage());
             }
         }
 
         return back()->with('error', 'Could not parse order details from the transaction description.');
     }
 
-    public function ledger()
+    // 12. Master Ledger with Search & Filtering
+    public function ledger(Request $request)
     {
-        // Fetch all transactions, newest first, 50 per page
-        $transactions = \App\Models\Transaction::with('user')->latest()->paginate(50);
+        $query = Transaction::with('user')->latest();
+
+        // Search by Reference ID, Phone Number (Description), or User Name
+        if ($request->filled('search')) {
+            $searchTerm = $request->search;
+            $query->where(function($q) use ($searchTerm) {
+                $q->where('reference', 'LIKE', "%{$searchTerm}%")
+                  ->orWhere('description', 'LIKE', "%{$searchTerm}%")
+                  ->orWhereHas('user', function($userQuery) use ($searchTerm) {
+                      $userQuery->where('name', 'LIKE', "%{$searchTerm}%");
+                  });
+            });
+        }
+
+        // Filter by specific Date
+        if ($request->filled('date')) {
+            $query->whereDate('created_at', $request->date);
+        }
+
+        // Filter by Status
+        if ($request->filled('status')) {
+            $query->where('status', $request->status);
+        }
+
+        $transactions = $query->paginate(50)->appends($request->all());
         
         return view('admin.ledger', compact('transactions'));
+    }
+    
+    // 13. Bulk Delete Packages
+    public function bulkDeletePackages(Request $request)
+    {
+        $request->validate([
+            'plan_ids' => 'required|string'
+        ]);
+
+        $idsArray = explode(',', $request->plan_ids);
+        DataPlan::whereIn('id', $idsArray)->delete();
+
+        return back()->with('success', count($idsArray) . ' packages securely wiped from the database.');
+    }
+
+    // 14. Bulk Update Packages
+    public function bulkUpdatePackages(Request $request)
+    {
+        $request->validate([
+            'plans' => 'nullable|array',
+        ]);
+
+        if ($request->has('plans')) {
+            foreach ($request->plans as $id => $data) {
+                $plan = \App\Models\DataPlan::find($id);
+                
+                if ($plan) {
+                    $newName = (!empty($data['name'])) ? $data['name'] : $plan->name;
+                    $newSellPrice = (!empty($data['sell_price'])) ? (float) str_replace(',', '', $data['sell_price']) : $plan->sell_price;
+                    $newAgentPrice = (!empty($data['agent_price'])) ? (float) str_replace(',', '', $data['agent_price']) : $plan->agent_price;
+                    $newResellerPrice = (!empty($data['reseller_price'])) ? (float) str_replace(',', '', $data['reseller_price']) : $plan->reseller_price;
+
+                    $plan->update([
+                        'name' => $newName,
+                        'sell_price' => $newSellPrice,
+                        'agent_price' => $newAgentPrice,
+                        'reseller_price' => $newResellerPrice,
+                    ]);
+                }
+            }
+        }
+
+        return back()->with('success', 'Changes saved successfully! Unmodified packages were left exactly as they were.');
+    }
+
+    // 15. Manual Status Override
+    public function updateTransactionStatus(Request $request, $id)
+    {
+        $request->validate(['status' => 'required|in:successful,failed,processing,pending']);
+        $transaction = Transaction::findOrFail($id);
+
+        // Security check: Only credit wallet if it wasn't successful before
+        if ($request->status === 'successful' && $transaction->status !== 'successful') {
+            if ($transaction->type === 'reseller_profit' || $transaction->type === 'referral_bonus') {
+                $user = $transaction->user;
+                $wallet = $user->wallet ?? $user->wallet()->create(['balance' => 0]);
+                $wallet->increment('balance', $transaction->amount);
+            }
+        }
+
+        $transaction->update(['status' => $request->status]);
+
+        return back()->with('success', "Transaction {$transaction->reference} status manually changed to " . strtoupper($request->status));
+    }
+
+    // 16. Sync Transaction Status with Provider
+    public function syncTransactionStatus($id, \App\Services\VTU\VtuProviderInterface $vtuEngine)
+    {
+        $txn = Transaction::findOrFail($id); 
+
+        if (in_array($txn->status, ['successful', 'failed'])) {
+            return back()->with('info', "Transaction is already marked as {$txn->status}.");
+        }
+
+        try {
+            // Ask Refer2Bundle for the status
+            $apiResponse = $vtuEngine->checkOrderStatus($txn->reference);
+
+            // Extract the status
+            $apiStatus = strtolower($apiResponse['data']['status'] ?? $apiResponse['status'] ?? 'processing');
+
+            // THE UI DEBUGGER: Compress the raw API response into a readable string
+            $debugData = " | RAW API DATA: " . json_encode($apiResponse);
+
+            if (in_array($apiStatus, ['success', 'successful', 'completed'])) {
+                $txn->update([
+                    'status' => 'successful',
+                    'description' => str_replace('Processing:', 'Purchased:', $txn->description)
+                ]);
+                
+                // Show success AND the raw debug data on the UI
+                return back()->with('success', 'Order was successfully completed!' . $debugData);
+                
+            } elseif (in_array($apiStatus, ['failed', 'error', 'cancelled'])) {
+                $txn->update(['status' => 'failed']);
+                
+                if ($txn->user && $txn->amount > 0) { 
+                    $txn->user->wallet->increment('balance', $txn->amount); 
+                }
+                
+                // Show error AND the raw debug data on the UI
+                return back()->with('error', 'Provider reported this order as failed. User refunded.' . $debugData);
+            }
+
+            // Show info AND the raw debug data on the UI
+            return back()->with('info', 'The provider is still processing this order.' . $debugData);
+
+        } catch (\Exception $e) {
+            \Illuminate\Support\Facades\Log::error('Status Sync Failed: ' . $e->getMessage());
+            
+            // THE ERROR UI DEBUGGER: Show the exact crash message on the UI
+            return back()->with('error', 'API Connection Error: ' . $e->getMessage());
+        }
+    }
+
+    // Toggle Data Plan Visibility
+    public function togglePlanVisibility($id)
+    {
+        // Assuming your model is named DataPlan
+        $plan = \App\Models\DataPlan::findOrFail($id);
+        
+        // Flip the boolean switch (if true, make it false. If false, make it true)
+        $plan->is_active = !$plan->is_active;
+        $plan->save();
+
+        $statusMessage = $plan->is_active ? 'visible to customers' : 'hidden from customers';
+
+        return back()->with('success', "{$plan->name} is now {$statusMessage}.");
     }
 }
