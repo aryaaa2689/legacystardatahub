@@ -76,12 +76,6 @@ class WebhookController extends Controller
                 'network' => $networkKey
             ]);
 
-            // =========================================================
-            // TEMPORARY DEBUG CHEAT CODE (We will remove this later)
-            // =========================================================
-            dd($response->json()); 
-            // =========================================================
-
             if ($response->successful()) {
                 $packages = $response->json();
                 $bundleList = $packages['data'] ?? $packages;
@@ -121,21 +115,21 @@ class WebhookController extends Controller
                     
                     if ($networkId && $apiPlanId !== null) {
                         // ... inside the foreach loop
-                        \App\Models\DataPlan::updateOrCreate(
-                            [
-                                'network_id' => $networkId,
-                                'api_plan_id' => (string) $apiPlanId
-                            ],
-                            [
-                                'name' => $networkKey . ' ' . $name,
-                                // Removed 'volume' => $volume, here
-                                'base_price' => $price,
-                                'sell_price' => $price * 1.10,
-                                'agent_price' => $price * 1.05,
-                                'reseller_price' => $price * 1.02,
-                                'is_active' => true,
-                            ]
-                        );
+\App\Models\DataPlan::updateOrCreate(
+    [
+        'network_id' => $networkId,
+        'api_plan_id' => (string) $apiPlanId
+    ],
+    [
+        'name' => $networkKey . ' ' . $name,
+        // Removed 'volume' => $volume, here
+        'base_price' => $price,
+        'sell_price' => $price * 1.10,
+        'agent_price' => $price * 1.05,
+        'reseller_price' => $price * 1.02,
+        'is_active' => true,
+    ]
+);
                         $syncCount++;
                     }
                 }
